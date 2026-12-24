@@ -51,7 +51,7 @@ def query_malware_bazaar(
     resolved_key = get_bazaar_api_key(api_key)
 
     headers = {
-        "User-Agent": "EntropyStrip-Forensic-Radar/1.3.0",
+        "User-Agent": "EntropyStrip-Forensic-Radar/1.3.1",
     }
     if resolved_key:
         headers["Auth-Key"] = resolved_key

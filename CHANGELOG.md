@@ -6,6 +6,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.1] - 2026-12-24
+
+### Added
+- Native executable code integrity and single-byte XOR detection in `entropystrip.radar.code_integrity`. Checks Capstone disassembly coverage at `AddressOfEntryPoint` (or non-forwarded export RVAs when the entry point is 0) and tests single-byte XOR keys `1..255` to catch obfuscated `.text` sections that keep normal Shannon entropy.
+- Pure-Python fallback in `analyze_executable_code_integrity` based on null-byte and modal-byte ratios when `capstone` is not installed.
+- Automatic `--dump` carving of Capstone-verified XOR-decoded code sections, MITRE `T1027` mapping for obfuscated or non-decodable code, and suppression of Authenticode/installer whitelisting discounts when code obfuscation is found.
+- Clarification notes in `README.md`, console output, and HTML reports explaining that Shannon entropy does not change under single-byte XOR and that section `Status` covers both entropy distribution and native code decodability checks.
+
+### Fixed
+- Directory HTML report `AttributeError` crash when a scanned DLL contains forwarded exports in `exports_info["forwarded"]`. Added `is_masquerading` and `masqueraded_dll` fields to `inspect_exports`.
+- Oversized (`> 2 MB`) section sampling in `core.py` now slices `pe.__data__` at physical `PointerToRawData` instead of passing a raw file offset to `pe.get_data()` (which expects an RVA).
+- Single-file `--json`, `--html`, and console output now run on early diagnostic returns for OS-locked (`PermissionError`) and malformed `MZ` binaries instead of returning before writing reports.
+- `--deep` TLS callback console table now populates index and file offset values (`index`, `offset`, `file_offset`) instead of printing `-`.
+- `disassemble_entry_point` now catches `pefile.PEFormatError` from `pe.get_offset_from_rva` on out-of-bounds entry point RVAs and reports the header anomaly cleanly.
+- JSON and HTML `.rsrc` section status now matches console output (`OK` when `6.6 < entropy <= 7.4`).
+
+### Security
+- Applied `strip_ansi()` before `rich.markup.escape()` across YARA, `.rsrc`, EAT, TLS, MITRE, and entry point disassembly sections in `render_console_report`, and escaped Rich markup in carved payload and file error messages.
+
+---
+
 ## [1.3.0] - 2026-10-15
 
 ### Added

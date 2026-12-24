@@ -33,6 +33,7 @@ EntropyStrip addresses these blind spots with sub-section analysis and structura
 
 * **Sliding-window inspection:** Scans sections and overlays in 1024-byte and 256-byte windows with adaptive stepping to catch concentrated payloads regardless of total section size.
 * **Dilution and Chi-Square checks:** Evaluates modal byte distribution and opcode uniformity to flag padded ciphertext.
+* **Executable code integrity and XOR detection:** Verifies native entry-point and export instruction decodability (via Capstone when installed, with a pure-Python zero/modal byte profile fallback) to catch single-byte XOR obfuscation (`H(XOR(data, k)) == H(data)`) and non-decodable code sections.
 * **Memory staging detection:** Identifies `UuidFromString` and `RtlIpv4StringToAddress` staging primitives and clusters of formatted UUID strings.
 * **YARA signature engine:** Integrates default threat rules (Cobalt Strike beacons, ransomware shadow copy deletion, reflective loaders, shellcode egg hunters) and custom rules via `--yara [PATH]`. Includes a pure-Python fallback scanner for zero-dependency execution.
 * **Deep PE Resource (.rsrc) tree:** Recursively inspects resource entries, flags embedded PE/MZ executables (resource steganography / T1027), and carves encrypted `RT_RCDATA` payloads.
@@ -140,6 +141,8 @@ Shannon entropy measures information density from 0.00 to 8.00 bits per byte:
 | `5.50 - 6.60` | Native compiled machine code | Standard x86/x64 instructions (`.text`) |
 | `6.60 - 7.30` | Compressed assets | Bitmaps, icons, zlib/deflate streams |
 | `7.40 - 8.00` | Cryptographic ciphertext | Encrypted payloads or packed shellcode |
+
+> **Note on XOR invariance and `Status` semantics:** Shannon entropy, modal dilution, and Chi-Square metrics are computed over byte frequencies and are invariant under byte-substitution transforms such as single-byte XOR (`H(XOR(data, k)) == H(data)`). An `OK` entropy value does not by itself verify valid machine instructions. EntropyStrip pairs entropy checks with native executable code decodability and single-byte XOR checks (flagged as `OBFUSCATED` or `SUSP`) when inspecting native executable sections; install the optional `capstone` package for full disassembly-backed verification.
 
 ---
 

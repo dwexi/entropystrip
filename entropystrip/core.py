@@ -32,6 +32,7 @@ from .radar.signatures import (
     detect_installer,
     check_authenticode_signature,
 )
+from .radar.code_integrity import analyze_executable_code_integrity
 from .scanner import (
     compute_hashes,
     compute_file_hashes,
@@ -77,6 +78,7 @@ __all__ = [
     "detect_string_staging",
     "detect_installer",
     "check_authenticode_signature",
+    "analyze_executable_code_integrity",
     "check_rich_header",
     "detect_overlay",
     "harvest_indicators",
@@ -164,6 +166,29 @@ def sanitize_json_surrogates(obj: Any) -> Any:
     return obj
 
 
+def _emit_single_reports(
+    telemetry_data: Dict[str, Any],
+    json_out: Optional[str],
+    html_out: Optional[str],
+    quiet: bool,
+) -> None:
+    """Writes optional JSON telemetry and standalone HTML report for a single binary."""
+    if json_out:
+        out_dir = os.path.dirname(os.path.abspath(json_out))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(json_out, "w", encoding="utf-8") as f:
+            sanitized = sanitize_json_surrogates(telemetry_data)
+            json.dump(sanitized, f, indent=2, default=safe_json_default)
+        if not quiet:
+            console.print(f"[green][+] JSON telemetry written:[/green] {escape(os.path.abspath(json_out))}")
+
+    if html_out:
+        generate_html_report(telemetry_data, html_out)
+        if not quiet:
+            console.print(f"[green][+] HTML report generated:[/green] {escape(os.path.abspath(html_out))}")
+
+
 def analyze_single_file(
     file_path: str,
     dump_payloads: bool = False,
@@ -215,10 +240,12 @@ def analyze_single_file(
             mitre=[("T1055", "Process Injection", "Process active / locked executable on disk")],
             sections=[],
         )
-        return diagnostic.to_dict()
+        telemetry_data = diagnostic.to_dict()
+        _emit_single_reports(telemetry_data, json_out, html_out, quiet)
+        return telemetry_data
     except Exception as e:
         if not quiet:
-            console.print(f"[dim]Cannot access {escape(os.path.basename(file_path))}: {e}[/dim]")
+            console.print(f"[dim]Cannot access {escape(os.path.basename(file_path))}: {escape(str(e))}[/dim]")
         return None
 
     is_large_file = file_size > 16 * 1024 * 1024
@@ -255,7 +282,9 @@ def analyze_single_file(
                 mitre=[("T1055", "Process Injection", "Process active / locked executable on disk")],
                 sections=[],
             )
-            return diagnostic.to_dict()
+            telemetry_data = diagnostic.to_dict()
+            _emit_single_reports(telemetry_data, json_out, html_out, quiet)
+            return telemetry_data
 
         # Clean rejection of non-PE formats (e.g. Linux ELF)
         if file_data[:4] == b"\x7fELF":
@@ -339,10 +368,32 @@ def analyze_single_file(
                 mitre=[("T1027", "Obfuscated Files or Information", "Malformed PE headers to impede static triage")],
                 sections=[],
             )
-            return diagnostic.to_dict()
+            telemetry_data = diagnostic.to_dict()
+            if not quiet:
+                empty_table = Table(title="Section Architecture & Entropy", show_header=True, header_style="bold")
+                empty_table.add_column("Section", style="cyan", justify="center")
+                empty_table.add_column("Status", justify="center")
+                empty_table.add_row("[dim](unparsed)[/dim]", "[bold red]MALFORMED[/bold red]")
+                render_console_report(
+                    target_path=file_path,
+                    sections_table=empty_table,
+                    threat_score=threat_score,
+                    verdict_text=verdict_text,
+                    verdict_color=verdict_color,
+                    is_dotnet=False,
+                    is_signed=False,
+                    anomalies=anomalies,
+                    indicators=[],
+                    mitre_techniques=diagnostic.mitre,
+                    hashes=f_hashes,
+                    deep=deep,
+                    fuzzy_hash=f_fuzzy,
+                )
+            _emit_single_reports(telemetry_data, json_out, html_out, quiet)
+            return telemetry_data
 
         if not quiet:
-            console.print(f"[dim]Skipping (Invalid PE or locked): {os.path.basename(file_path)}[/dim]")
+            console.print(f"[dim]Skipping (Invalid PE or locked): {escape(os.path.basename(file_path))}[/dim]")
         return None
 
     hashes = compute_hashes(file_data) if not is_large_file else compute_file_hashes(norm_path)
@@ -359,6 +410,9 @@ def analyze_single_file(
     is_diluted = False
     has_concealed = False
     has_staging = False
+    has_code_obfuscation = False
+    carved_xor_count = 0
+    is_dotnet = is_dotnet_assembly(pe)
     sections_telemetry: List[Dict[str, Any]] = []
 
     table = Table(title="Section Architecture & Entropy", show_header=True, header_style="bold")
@@ -405,9 +459,21 @@ def analyze_single_file(
         if raw_sz > MAX_SECTION_IN_MEM:
             half = MAX_SECTION_IN_MEM // 2
             try:
-                head = pe.get_data(raw_ptr, half)
-                tail = pe.get_data(raw_ptr + max(0, raw_sz - half), half)
-                raw_data = head + tail
+                pe_buf = getattr(pe, "__data__", None)
+                if pe_buf is not None and 0 <= raw_ptr < len(pe_buf):
+                    actual_end = min(raw_ptr + raw_sz, len(pe_buf))
+                    actual_len = actual_end - raw_ptr
+                    if actual_len <= MAX_SECTION_IN_MEM:
+                        raw_data = bytes(pe_buf[raw_ptr:actual_end])
+                    else:
+                        head = bytes(pe_buf[raw_ptr : raw_ptr + half])
+                        tail = bytes(pe_buf[actual_end - half : actual_end])
+                        raw_data = head + tail
+                else:
+                    sec_va = getattr(section, "VirtualAddress", 0)
+                    head = pe.get_data(sec_va, half)
+                    tail = pe.get_data(sec_va + max(0, raw_sz - half), half)
+                    raw_data = head + tail
             except Exception:
                 try:
                     raw_data = section.get_data()[:MAX_SECTION_IN_MEM]
@@ -523,6 +589,35 @@ def analyze_single_file(
             anomalies.append(f"Known packer section name: '{name}'.")
             threat_score += 30
 
+        code_status = "OK"
+        if (
+            is_exec
+            and not is_dotnet
+            and not is_dilution_hit
+            and not is_diluted_uniform
+            and not has_local_spike
+            and entropy <= 7.2
+        ):
+            code_check = analyze_executable_code_integrity(
+                pe,
+                section,
+                raw_data,
+                is_dotnet=is_dotnet,
+                section_name=name,
+                section_entropy=entropy,
+            )
+            if code_check["is_suspicious"]:
+                has_code_obfuscation = True
+                code_status = code_check["status"]
+                if code_check["anomaly"]:
+                    anomalies.append(code_check["anomaly"])
+                threat_score += code_check["penalty"]
+                xor_key = code_check.get("xor_key")
+                if code_status == "OBFUSCATED" and xor_key is not None and raw_data:
+                    decoded_buf = bytes(b ^ xor_key for b in raw_data)
+                    high_entropy_sections.append((f"{name}_xor_{xor_key:02x}_decoded", decoded_buf, entropy))
+                    carved_xor_count += 1
+
         raw_heatmap_chars = []
         chunk_sz = max(1, len(raw_data) // 30) if raw_data else 1
         for i in range(30):
@@ -549,6 +644,12 @@ def analyze_single_file(
         elif has_local_spike:
             entropy_str = f"[bold red]{entropy:.2f}![/bold red]"
             status = "[bold red]CONCEALED[/bold red]"
+        elif code_status == "OBFUSCATED":
+            entropy_str = f"[bold red]{entropy:.2f}*[/bold red]"
+            status = "[bold red]OBFUSCATED[/bold red]"
+        elif code_status == "SUSP":
+            entropy_str = f"[bold yellow]{entropy:.2f}?[/bold yellow]"
+            status = "[yellow]SUSP[/yellow]"
         elif entropy > 6.6:
             if name == ".rsrc":
                 entropy_str = f"[bold green]{entropy:.2f}[/bold green]"
@@ -585,13 +686,20 @@ def analyze_single_file(
                 else (
                     "DILUTED"
                     if (is_dilution_hit or is_diluted_uniform)
-                    else ("CONCEALED" if has_local_spike else ("SUSP" if entropy > 6.6 else "OK"))
+                    else (
+                        "CONCEALED"
+                        if has_local_spike
+                        else (
+                            code_status
+                            if code_status in ("OBFUSCATED", "SUSP")
+                            else ("SUSP" if (entropy > 6.6 and name != ".rsrc") else "OK")
+                        )
+                    )
                 ),
                 "raw_heatmap": "".join(raw_heatmap_chars),
             }
         )
 
-    is_dotnet = is_dotnet_assembly(pe)
     is_signed, cert_msg = check_authenticode_signature(pe, file_size, file_data, file_path=norm_path)
     if "Malformed or forged" in cert_msg or "out of bounds" in cert_msg:
         anomalies.append(f"Security Directory Anomaly: {cert_msg}.")
@@ -841,7 +949,7 @@ def analyze_single_file(
         "WiX / Burn Bootstrapper",
         "InstallShield Setup",
     )
-    if (is_trusted_installer or is_signed) and not has_wx and not has_staging and not exec_high_entropy:
+    if (is_trusted_installer or is_signed) and not has_wx and not has_staging and not exec_high_entropy and not has_code_obfuscation:
         discount = 35 if is_trusted_installer else 20
         old_score = threat_score
         threat_score = max(0, threat_score - discount)
@@ -879,6 +987,7 @@ def analyze_single_file(
             has_non_upx_wx
             or has_staging
             or is_diluted
+            or has_code_obfuscation
             or (polyglot_type is not None)
             or any(api in ("VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread") for api in flagged_apis)
         )
@@ -905,11 +1014,12 @@ def analyze_single_file(
         anomalies,
         flagged_apis,
         has_wx,
-        len(high_entropy_sections) > 0,
+        len(high_entropy_sections) > carved_xor_count,
         has_overlay,
         is_diluted,
         has_staging=has_staging,
         has_concealed=has_concealed,
+        has_code_obfuscation=has_code_obfuscation,
     )
     ep_disasm = disassemble_entry_point(pe, file_data) if deep else None
 
@@ -952,7 +1062,7 @@ def analyze_single_file(
                 with open(out_path, "wb") as f:
                     f.write(data)
             if not quiet:
-                console.print(f"[green][+] Carved payload ({len(data)} bytes) -> {out_path}[/green]")
+                console.print(f"[green][+] Carved payload ({len(data)} bytes) -> {escape(out_path)}[/green]")
 
     if pe is not None and hasattr(pe, "close"):
         try:
@@ -987,22 +1097,7 @@ def analyze_single_file(
     )
 
     telemetry_data = diagnostic.to_dict()
-
-    if json_out:
-        out_dir = os.path.dirname(os.path.abspath(json_out))
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(json_out, "w", encoding="utf-8") as f:
-            sanitized = sanitize_json_surrogates(telemetry_data)
-            json.dump(sanitized, f, indent=2, default=safe_json_default)
-        if not quiet:
-            console.print(f"[green][+] JSON telemetry written:[/green] {escape(os.path.abspath(json_out))}")
-
-    if html_out:
-        generate_html_report(telemetry_data, html_out)
-        if not quiet:
-            console.print(f"[green][+] HTML report generated:[/green] {escape(os.path.abspath(html_out))}")
-
+    _emit_single_reports(telemetry_data, json_out, html_out, quiet)
     return telemetry_data
 
 

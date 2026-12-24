@@ -20,6 +20,7 @@ from .signatures import (
     detect_installer,
     check_authenticode_signature,
 )
+from .code_integrity import analyze_executable_code_integrity
 
 __all__ = [
     "calculate_entropy",
@@ -32,4 +33,5 @@ __all__ = [
     "STRING_STAGING_APIS",
     "detect_installer",
     "check_authenticode_signature",
+    "analyze_executable_code_integrity",
 ]

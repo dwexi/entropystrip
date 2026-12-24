@@ -55,6 +55,7 @@ def render_console_report(
             console.print(f"[dim]SSDEEP:  {escape(strip_ansi(str(fuzzy_hash)))}[/dim]")
 
     console.print(sections_table)
+    console.print("[dim]Note: Section Status reflects entropy distribution and native code decodability checks; single-byte XOR leaves Shannon entropy unchanged.[/dim]")
 
     score_panel_text = (
         f"[bold {verdict_color}]Score: {threat_score}/100[/bold {verdict_color}]\n"
@@ -98,10 +99,10 @@ def render_console_report(
         yara_table.add_column("MITRE", style="cyan", justify="center")
         for y in yara_matches:
             yara_table.add_row(
-                escape(str(y.get("rule", ""))),
-                escape(str(y.get("severity", "medium")).upper()),
-                escape(str(y.get("description", ""))),
-                escape(str(y.get("mitre") or "-")),
+                escape(strip_ansi(str(y.get("rule", "")))),
+                escape(strip_ansi(str(y.get("severity", "medium")).upper())),
+                escape(strip_ansi(str(y.get("description", "")))),
+                escape(strip_ansi(str(y.get("mitre") or "-"))),
             )
         console.print(yara_table)
     elif deep and yara_matches is not None:
@@ -120,11 +121,11 @@ def render_console_report(
             for res in rsrc_rows:
                 st_style = "bold red" if res.get("is_suspicious") else ("yellow" if res.get("status") == "SUSPICIOUS" else "green")
                 rsrc_table.add_row(
-                    escape(str(res.get("type", ""))),
-                    escape(str(res.get("id", ""))),
-                    escape(str(res.get("size_hex", ""))),
+                    escape(strip_ansi(str(res.get("type", "")))),
+                    escape(strip_ansi(str(res.get("id", "")))),
+                    escape(strip_ansi(str(res.get("size_hex", "")))),
                     f"{res.get('entropy', 0.0):.2f}",
-                    f"[{st_style}]{escape(str(res.get('status', 'OK')))}[/{st_style}]",
+                    f"[{st_style}]{escape(strip_ansi(str(res.get('status', 'OK'))))}[/{st_style}]",
                 )
             console.print(rsrc_table)
 
@@ -135,12 +136,12 @@ def render_console_report(
         sys_match = exports_info.get("is_system_dll_name", False)
         exp_border = "bold red" if (fwd > 0 or sys_match) else "dim"
         exp_text = (
-            f"[bold]DLL Internal Name:[/bold] {escape(str(exports_info.get('internal_name') or 'None'))}\n"
+            f"[bold]DLL Internal Name:[/bold] {escape(strip_ansi(str(exports_info.get('internal_name') or 'None')))}\n"
             f"[bold]Total Exports:[/bold] {tot} | [bold]Forwarded Proxy Exports:[/bold] [{'bold red' if fwd else 'dim'}]{fwd}[/{'bold red' if fwd else 'dim'}]\n"
             f"[bold]Side-Loading Risk:[/bold] [{'bold red' if sys_match else 'green'}]{'HIGH (System DLL Name Match)' if sys_match else 'Low / Standard'}[/{'bold red' if sys_match else 'green'}]"
         )
         if exports_info.get("sample_exports"):
-            exp_text += f"\n[dim]Exported APIs: {escape(', '.join(exports_info['sample_exports'][:10]))}[/dim]"
+            exp_text += f"\n[dim]Exported APIs: {escape(strip_ansi(', '.join(exports_info['sample_exports'][:10])))}[/dim]"
         console.print(Panel(exp_text, title="Export Address Table (EAT) & DLL Hijacking Triage", border_style=exp_border))
 
     if deep:
@@ -154,12 +155,16 @@ def render_console_report(
             tls_table.add_column("Virtual Address (VA)", style="bold cyan")
             tls_table.add_column("RVA", justify="center")
             tls_table.add_column("File Offset", justify="center")
-            for cb in tls_callbacks:
+            for idx, cb in enumerate(tls_callbacks, 1):
+                raw_off = cb.get("offset")
+                if raw_off is None:
+                    f_off = cb.get("file_offset")
+                    raw_off = hex(f_off) if isinstance(f_off, int) else "-"
                 tls_table.add_row(
-                    str(cb.get("index", "-")),
-                    escape(str(cb.get("va", "-"))),
-                    escape(str(cb.get("rva", "-"))),
-                    escape(str(cb.get("offset", "-"))),
+                    escape(strip_ansi(str(cb.get("index", idx)))),
+                    escape(strip_ansi(str(cb.get("va", "-")))),
+                    escape(strip_ansi(str(cb.get("rva", "-")))),
+                    escape(strip_ansi(str(raw_off))),
                 )
             console.print(tls_table)
 
@@ -173,11 +178,15 @@ def render_console_report(
             mitre_table.add_column("Technique Name", style="bold")
             mitre_table.add_column("Triggered By", style="dim")
             for tid, tname, tdesc in mitre_techniques:
-                mitre_table.add_row(escape(tid), escape(tname), escape(tdesc))
+                mitre_table.add_row(
+                    escape(strip_ansi(str(tid))),
+                    escape(strip_ansi(str(tname))),
+                    escape(strip_ansi(str(tdesc))),
+                )
             console.print(mitre_table)
 
         if ep_disasm:
-            console.print("\n", Panel(escape(ep_disasm), title="Entry Point Disassembly Stub", border_style="dim"))
+            console.print("\n", Panel(escape(strip_ansi(ep_disasm)), title="Entry Point Disassembly Stub", border_style="dim"))
 
 
 def render_triage_leaderboard(

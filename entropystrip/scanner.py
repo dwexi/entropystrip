@@ -367,9 +367,11 @@ def inspect_tls_callbacks(pe: pefile.PE, file_data: bytes) -> List[Dict[str, Any
             # Guard against negative RVA when target_va < image_base
             if target_va < image_base:
                 cb_info = {
+                    "index": len(callbacks) + 1,
                     "va": hex(target_va),
                     "rva": "0x0",
                     "file_offset": None,
+                    "offset": "-",
                     "disasm": "[Invalid target VA < ImageBase]",
                 }
                 callbacks.append(cb_info)
@@ -382,9 +384,11 @@ def inspect_tls_callbacks(pe: pefile.PE, file_data: bytes) -> List[Dict[str, Any
                 target_file_offset = None
 
             cb_info = {
+                "index": len(callbacks) + 1,
                 "va": hex(target_va),
                 "rva": hex(target_rva),
                 "file_offset": target_file_offset,
+                "offset": hex(target_file_offset) if target_file_offset is not None else "-",
                 "disasm": "",
             }
 
@@ -473,13 +477,16 @@ def disassemble_entry_point(pe: pefile.PE, file_data: bytes) -> str:
             except Exception:
                 pass
 
+            ep_offset = None
             if not code_bytes:
-                ep_offset = pe.get_offset_from_rva(ep_rva)
+                try:
+                    ep_offset = pe.get_offset_from_rva(ep_rva)
+                except Exception:
+                    ep_offset = None
                 if ep_offset is not None and 0 <= ep_offset < len(file_data):
                     code_bytes = file_data[ep_offset : ep_offset + 32]
 
             if not code_bytes:
-                ep_offset = pe.get_offset_from_rva(ep_rva)
                 if ep_offset is None or ep_offset < 0:
                     output_blocks.append(f"Entry point points outside file (RVA: {hex(ep_rva)} - Header anomaly)")
                 else:
@@ -522,6 +529,7 @@ def map_mitre_techniques(
     is_diluted: bool,
     has_staging: bool = False,
     has_concealed: bool = False,
+    has_code_obfuscation: bool = False,
 ) -> List[Tuple[str, str, str]]:
     """Maps structural and behavioral findings to MITRE ATT&CK technique IDs."""
     mitre_hits = []
@@ -531,6 +539,14 @@ def map_mitre_techniques(
                 "T1027",
                 "Obfuscated Files or Information",
                 "Cryptographic entropy, sliding-window spike, or null-byte dilution in payload",
+            )
+        )
+    if has_code_obfuscation:
+        mitre_hits.append(
+            (
+                "T1027",
+                "Obfuscated Files or Information",
+                "Single-byte XOR obfuscation or non-decodable executable code section",
             )
         )
     if has_overlay:
@@ -859,6 +875,8 @@ def inspect_exports(
         internal_lower = internal_name.lower() if internal_name else ""
 
         is_system_dll_name = base_name in KNOWN_HIJACKABLE_SYSTEM_DLLS or internal_lower in KNOWN_HIJACKABLE_SYSTEM_DLLS
+        is_masquerading = False
+        masqueraded_dll = None
         if is_system_dll_name:
             # Check if file resides in legitimate System32 directory
             norm_p = os.path.normpath(os.path.abspath(file_path)).lower() if file_path else ""
@@ -872,7 +890,9 @@ def inspect_exports(
                 or norm_p == real_syswow64
             )
             if not is_in_system32:
+                is_masquerading = True
                 matched_dll = base_name if base_name in KNOWN_HIJACKABLE_SYSTEM_DLLS else internal_lower
+                masqueraded_dll = matched_dll
                 anomalies.append(
                     f"High Risk: DLL matches known side-loadable Windows system library '{matched_dll}' residing in non-system directory (T1574.002 DLL Side-Loading risk)."
                 )
@@ -886,6 +906,8 @@ def inspect_exports(
             "forwarded_targets": forwarded_targets,
             "sample_exports": exported_function_names,
             "is_system_dll_name": is_system_dll_name,
+            "is_masquerading": is_masquerading,
+            "masqueraded_dll": masqueraded_dll,
         }
         return exports_info, anomalies, min(threat_penalty, 55)
 

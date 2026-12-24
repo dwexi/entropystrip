@@ -363,7 +363,7 @@ def generate_html_report(telemetry: Union[Dict[str, Any], List[Dict[str, Any]]],
             <h1>EntropyStrip Triage Diagnostic</h1>
             <div class="target-path">{html.escape(str(telemetry.get('path', '')))}</div>
         </div>
-        <div style="color: #5c6370; font-size: 11px;">v1.3.0</div>
+        <div style="color: #5c6370; font-size: 11px;">v1.3.1</div>
     </div>
 
     <div class="meta-grid">
@@ -414,6 +414,9 @@ def generate_html_report(telemetry: Union[Dict[str, Any], List[Dict[str, Any]]],
             {sections_html}
         </tbody>
     </table>
+    <div style="color: #5c6370; font-size: 11px; margin: -16px 0 20px 0;">
+        Note: Shannon entropy does not change under single-byte XOR or byte-substitution transforms. Section Status combines entropy distribution checks with native executable code decodability checks.
+    </div>
 
     {resources_html}
 
@@ -594,26 +597,40 @@ def generate_directory_html_report(
         export_section = ""
         exp_info = r.get("exports_info") or {}
         forwarded = exp_info.get("forwarded", [])
-        if forwarded or exp_info.get("is_masquerading"):
-            f_rows = "".join([
-                f"<tr><td style='font-family:monospace;'>{html.escape(str(f.get('function', '')))}</td>"
-                f"<td style='font-family:monospace; color:#e5c07b;'>{html.escape(str(f.get('forward_target', '')))}</td></tr>"
-                for f in forwarded
-            ])
-            masq_dll = html.escape(str(exp_info.get("masqueraded_dll", "")))
+        is_masq = bool(exp_info.get("is_masquerading") or exp_info.get("is_system_dll_name"))
+        if forwarded or is_masq:
+            f_rows_list = []
+            for f in forwarded:
+                if isinstance(f, dict):
+                    fn_name = str(f.get("function", "-"))
+                    fwd_tgt = str(f.get("forward_target", ""))
+                else:
+                    fn_name = "-"
+                    fwd_tgt = str(f)
+                f_rows_list.append(
+                    f"<tr><td style='font-family:monospace;'>{html.escape(fn_name)}</td>"
+                    f"<td style='font-family:monospace; color:#e5c07b;'>{html.escape(fwd_tgt)}</td></tr>"
+                )
+            f_rows = "".join(f_rows_list)
+            masq_dll = html.escape(str(exp_info.get("masqueraded_dll") or exp_info.get("internal_name") or ""))
             masq_note = (
                 f"<div style='color:#e06c75; font-size:11px; margin-bottom:4px;'>"
                 f"Masquerading Anomaly: Exports match system DLL ({masq_dll}) - Proxying Risk</div>"
-                if exp_info.get("is_masquerading")
+                if is_masq
+                else ""
+            )
+            fwd_table = (
+                f"""<table style="margin-bottom:8px;">
+                <thead><tr><th>Function Name</th><th>Forwarded Target DLL</th></tr></thead>
+                <tbody>{f_rows}</tbody>
+            </table>"""
+                if f_rows
                 else ""
             )
             export_section = f"""
             <h4 style="margin:12px 0 4px 0; font-size:11px; color:#e5c07b; text-transform:uppercase;">Export Forwarding &amp; Proxying (EAT)</h4>
             {masq_note}
-            <table style="margin-bottom:8px;">
-                <thead><tr><th>Function Name</th><th>Forwarded Target DLL</th></tr></thead>
-                <tbody>{f_rows}</tbody>
-            </table>
+            {fwd_table}
             """
 
         fuzzy_info = f" &nbsp;|&nbsp; SSDEEP: <span style='font-family:monospace; color:#61afef;'>{html.escape(r.get('fuzzy_hash') or '')}</span>" if r.get("fuzzy_hash") else ""
@@ -802,7 +819,7 @@ def generate_directory_html_report(
             <h1>Incident Triage Leaderboard</h1>
             <div class="target-path">{html.escape(target_dir)}</div>
         </div>
-        <div style="color: #5c6370; font-size: 11px;">v1.3.0</div>
+        <div style="color: #5c6370; font-size: 11px;">v1.3.1</div>
     </div>
 
     <div class="summary-grid">
